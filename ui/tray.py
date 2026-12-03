@@ -141,13 +141,21 @@ class SystemTrayManager:
     def _toggle_widget_visibility(self) -> None:
         """Toggle desktop widget between visible and hidden states."""
         if self._widget.isVisible():
-            self._widget.hide()
+            hide_fn = getattr(self._widget, "hide_by_user", None)
+            if callable(hide_fn):
+                hide_fn()
+            else:
+                self._widget.hide()
             if self._act_toggle_widget:
                 self._act_toggle_widget.setText("Show Desktop Widget")
         else:
-            self._widget.show()
-            self._widget.raise_()
-            self._widget.activateWindow()
+            show_fn = getattr(self._widget, "show_by_user", None)
+            if callable(show_fn):
+                show_fn()
+            else:
+                self._widget.show()
+                self._widget.raise_()
+                self._widget.activateWindow()
             if self._act_toggle_widget:
                 self._act_toggle_widget.setText("Hide Desktop Widget")
 

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from core.constants import (
+    DEFAULT_ALLOW_TASKBAR_PLACEMENT,
     DEFAULT_ARROW_STYLE,
     DEFAULT_BACKGROUND_OPACITY,
     DEFAULT_COLOR_DOWNLOAD,
@@ -67,6 +68,7 @@ class AppSettings:
     widget_visible: bool = True
     always_on_top: bool = True
     keep_in_taskbar: bool = False
+    allow_taskbar_placement: bool = DEFAULT_ALLOW_TASKBAR_PLACEMENT
 
     # Interface filtering
     auto_select_nic: bool = True
@@ -117,6 +119,9 @@ class AppSettings:
         visible = bool(data.get("widget_visible", True))
         always_on_top = bool(data.get("always_on_top", True))
         keep_in_taskbar = bool(data.get("keep_in_taskbar", False))
+        allow_taskbar_placement = bool(
+            data.get("allow_taskbar_placement", DEFAULT_ALLOW_TASKBAR_PLACEMENT)
+        )
         auto_select_nic = bool(data.get("auto_select_nic", True))
 
         # Selected and excluded interfaces
@@ -220,6 +225,7 @@ class AppSettings:
             widget_visible=visible,
             always_on_top=always_on_top,
             keep_in_taskbar=keep_in_taskbar,
+            allow_taskbar_placement=allow_taskbar_placement,
             auto_select_nic=auto_select_nic,
             selected_interfaces=selected_interfaces,
             excluded_keywords=excluded_keywords,

@@ -12,14 +12,18 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import faulthandler
+import logging
 import sys
+import threading
 import time
 from platform.single_instance import SingleInstanceGuard
+from types import TracebackType
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 
-from core.constants import APP_NAME, APP_VERSION
+from core.constants import APP_NAME, APP_VERSION, LOGS_DIR
 from core.counter_source import PsutilCounterSource
 from core.formatter import SpeedFormatter
 from core.interface_filter import InterfaceFilter
@@ -97,6 +101,47 @@ def run_debug_speeds() -> None:
         sys.exit(0)
 
 
+_CRASH_LOG_HANDLE = None
+
+
+def _install_crash_diagnostics() -> None:
+    """Enable native faulthandler and Python exception logging for GUI mode."""
+    global _CRASH_LOG_HANDLE
+    try:
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        crash_path = LOGS_DIR / "crash.log"
+        _CRASH_LOG_HANDLE = open(crash_path, "a", encoding="utf-8")
+        faulthandler.enable(file=_CRASH_LOG_HANDLE, all_threads=True)
+    except Exception:
+        pass
+
+    diag_logger = logging.getLogger("FreeNetMeter.Crash")
+
+    def _sys_excepthook(
+        exc_type: type[BaseException],
+        exc_value: BaseException,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
+            return
+        diag_logger.critical(
+            "Uncaught exception in main thread:",
+            exc_info=(exc_type, exc_value, exc_tb),
+        )
+
+    def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
+        if args.exc_value is not None:
+            diag_logger.critical(
+                "Uncaught exception in worker thread %s:",
+                args.thread.name if args.thread else "unknown",
+                exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+            )
+
+    sys.excepthook = _sys_excepthook
+    threading.excepthook = _thread_excepthook
+
+
 def main() -> None:
     """Main application entry point."""
     parser = argparse.ArgumentParser(
@@ -142,6 +187,8 @@ def main() -> None:
         # Secondary instance launch: notified running instance and terminating cleanly
         print(f"{APP_NAME} is already running. Brought existing window to front.")
         sys.exit(0)
+
+    _install_crash_diagnostics()
 
     # Import and wire main application
     from app import FreeNetMeterApp

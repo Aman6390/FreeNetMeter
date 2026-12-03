@@ -297,7 +297,7 @@ class SpeedTestWorker(QThread):
         dl_stop = threading.Event()
 
         # Dedicated non-blocking background probe for bufferbloat
-        def ping_probe_loop():
+        def ping_probe_loop() -> None:
             while not dl_stop.is_set() and not self._is_cancelled:
                 p = probe_single_ping(PRIMARY_PING_HOSTS[0])
                 if p is not None:
@@ -308,7 +308,7 @@ class SpeedTestWorker(QThread):
         ping_thread.start()
 
         # Multi-connection download workers
-        def download_worker():
+        def download_worker() -> None:
             nonlocal total_downloaded_bytes
             target_urls = [
                 f"https://{SPEED_TEST_HOST}{SPEED_TEST_DOWN_PATH}",
@@ -330,8 +330,7 @@ class SpeedTestWorker(QThread):
                     continue
 
         workers = [
-            threading.Thread(target=download_worker, daemon=True)
-            for _ in range(num_workers)
+            threading.Thread(target=download_worker, daemon=True) for _ in range(num_workers)
         ]
         t_stage_start = time.perf_counter()
         for w in workers:
@@ -388,17 +387,15 @@ class SpeedTestWorker(QThread):
 
         # Standard speedtest algorithm (Ookla / NDT7): exclude initial 20% TCP slow-start ramp
         if len(speed_samples) > 10:
-            sustained_samples = speed_samples[int(len(speed_samples) * 0.20):]
+            sustained_samples = speed_samples[int(len(speed_samples) * 0.20) :]
             sustained_down = statistics.mean(
-                sorted(sustained_samples)[int(len(sustained_samples) * 0.15):]
+                sorted(sustained_samples)[int(len(sustained_samples) * 0.15) :]
             )
         else:
             sustained_down = raw_avg_down
 
         final_down_mbps = max(sustained_down, raw_avg_down)
-        avg_loaded_ping = (
-            statistics.mean(loaded_pings) if loaded_pings else (idle_ping * 1.15)
-        )
+        avg_loaded_ping = statistics.mean(loaded_pings) if loaded_pings else (idle_ping * 1.15)
         return final_down_mbps, avg_loaded_ping
 
     def _run_upload_stage(self, test_start_time: float, idle_ping: float) -> Tuple[float, float]:
@@ -412,7 +409,7 @@ class SpeedTestWorker(QThread):
         ssl_ctx = ssl.create_default_context()
 
         # Dedicated non-blocking background probe for bufferbloat
-        def ping_probe_loop():
+        def ping_probe_loop() -> None:
             while not up_stop.is_set() and not self._is_cancelled:
                 p = probe_single_ping(PRIMARY_PING_HOSTS[0])
                 if p is not None:
@@ -423,7 +420,7 @@ class SpeedTestWorker(QThread):
         ping_thread.start()
 
         # Multi-connection persistent upload workers
-        def upload_worker():
+        def upload_worker() -> None:
             nonlocal total_uploaded_bytes
             while not up_stop.is_set() and not self._is_cancelled:
                 try:
@@ -447,10 +444,7 @@ class SpeedTestWorker(QThread):
                     logger.debug("Upload stream worker retry: %s", exc)
                     time.sleep(0.05)
 
-        workers = [
-            threading.Thread(target=upload_worker, daemon=True)
-            for _ in range(num_workers)
-        ]
+        workers = [threading.Thread(target=upload_worker, daemon=True) for _ in range(num_workers)]
         t_stage_start = time.perf_counter()
         for w in workers:
             w.start()
@@ -506,15 +500,13 @@ class SpeedTestWorker(QThread):
 
         # Standard speedtest algorithm: exclude ramp-up, compute sustained throughput
         if len(speed_samples) > 10:
-            sustained_samples = speed_samples[int(len(speed_samples) * 0.20):]
+            sustained_samples = speed_samples[int(len(speed_samples) * 0.20) :]
             sustained_up = statistics.mean(
-                sorted(sustained_samples)[int(len(sustained_samples) * 0.15):]
+                sorted(sustained_samples)[int(len(sustained_samples) * 0.15) :]
             )
         else:
             sustained_up = raw_avg_up
 
         final_up_mbps = max(sustained_up, raw_avg_up)
-        avg_loaded_up_ping = (
-            statistics.mean(loaded_pings) if loaded_pings else (idle_ping * 1.15)
-        )
+        avg_loaded_up_ping = statistics.mean(loaded_pings) if loaded_pings else (idle_ping * 1.15)
         return final_up_mbps, avg_loaded_up_ping

@@ -13,6 +13,7 @@ Adheres to Apple Design Principles:
 from __future__ import annotations
 
 import logging
+import sys
 from platform.quick_links import (
     open_device_manager,
     open_firewall,
@@ -23,11 +24,13 @@ from platform.quick_links import (
     open_task_manager,
 )
 from platform.theme_listener import WindowsThemeDetector
+from platform.win32_window import ensure_window_topmost, get_tray_notify_width_px
 from typing import Callable
 
-from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtCore import QPoint, QRect, Qt, QTimer
 from PyQt6.QtGui import (
     QAction,
+    QCloseEvent,
     QColor,
     QContextMenuEvent,
     QCursor,
@@ -38,6 +41,7 @@ from PyQt6.QtGui import (
     QPainter,
     QPaintEvent,
     QScreen,
+    QShowEvent,
 )
 from PyQt6.QtWidgets import (
     QHBoxLayout,
@@ -116,17 +120,31 @@ class DesktopSpeedWidget(QWidget):
         self._on_open_adapters_settings = on_open_adapters_settings
         self._on_open_speed_test = on_open_speed_test
 
-        # Dragging state
+        # Dragging and persistent position state
         self._is_dragging: bool = False
         self._has_moved: bool = False
         self._drag_start_pos: QPoint = QPoint()
         self._drag_offset: QPoint = QPoint()
         self._is_paused: bool = False
+        self._is_menu_open: bool = False
+        self._allow_close: bool = False
+        self._desired_pos: QPoint | None = (
+            QPoint(settings.widget_x, settings.widget_y)
+            if settings.widget_x is not None and settings.widget_y is not None
+            else None
+        )
 
         self._update_window_flags()
         self._init_ui()
         self._apply_styling()
         self._restore_and_clamp_position()
+
+        # Lightweight Z-order & visibility guardian (keeps widget above taskbar & recovers from Win+D/games)
+        self._topmost_timer = QTimer(self)
+        self._topmost_timer.setInterval(250)
+        self._topmost_timer.timeout.connect(self._on_topmost_timer)
+        if sys.platform == "win32":
+            self._topmost_timer.start()
 
         # Connect screen change listeners so widget remains visible across display sleeps, DPI changes, and monitor hotplugs
         app = QGuiApplication.instance()
@@ -136,6 +154,9 @@ class DesktopSpeedWidget(QWidget):
             primary = QGuiApplication.primaryScreen()
             if primary is not None:
                 primary.geometryChanged.connect(lambda *_: self._restore_and_clamp_position())
+                primary.logicalDotsPerInchChanged.connect(
+                    lambda *_: self._restore_and_clamp_position()
+                )
 
     def _update_window_flags(self) -> None:
         """Update window flags dynamically based on user preferences.
@@ -264,28 +285,22 @@ class DesktopSpeedWidget(QWidget):
         painter.drawRoundedRect(rect, 8.0, 8.0)
         painter.end()
 
-    def _clamp_pos_to_screens(self, pos: QPoint) -> QPoint:
-        """Clamp coordinates strictly inside the target monitor's available geometry.
-
-        Guarantees that the widget never slides behind the Windows Taskbar or off-screen,
-        supporting smooth dragging across multi-monitor setups.
-        """
+    def _get_target_screen(self, pos: QPoint, prefer_cursor: bool = False) -> QScreen | None:
+        """Select the best target monitor for clamping widget coordinates."""
         screens = QGuiApplication.screens()
         if not screens:
-            return pos
+            return None
 
-        # Target screen selection:
-        # 1. Screen containing the mouse cursor (for responsive multi-monitor dragging)
-        cursor_pos = QCursor.pos()
-        target_screen = QGuiApplication.screenAt(cursor_pos)
+        target_screen: QScreen | None = None
+        if prefer_cursor:
+            target_screen = QGuiApplication.screenAt(QCursor.pos())
 
         widget_center = QPoint(pos.x() + self.width() // 2, pos.y() + self.height() // 2)
         if target_screen is None:
-            # 2. Screen containing widget center
             target_screen = QGuiApplication.screenAt(widget_center)
 
         if target_screen is None:
-            # 3. Fallback: Screen with minimum distance to widget center
+            # Fallback: Screen with minimum distance to widget center
             def screen_dist_sq(s: QScreen) -> float:
                 c = s.geometry().center()
                 dx = float(c.x() - widget_center.x())
@@ -294,7 +309,111 @@ class DesktopSpeedWidget(QWidget):
 
             target_screen = min(screens, key=screen_dist_sq)
 
-        geo = target_screen.availableGeometry()
+        return target_screen
+
+    def _get_clamp_geometry(self, screen: QScreen) -> QRect:
+        """Return full monitor geometry if taskbar placement is allowed, else available area."""
+        if self._settings.allow_taskbar_placement:
+            return screen.geometry()
+        return screen.availableGeometry()
+
+    @staticmethod
+    def _get_taskbar_rect(screen: QScreen) -> QRect:
+        """Infer the Windows taskbar bounding rectangle on a screen from geometry delta."""
+        full = screen.geometry()
+        avail = screen.availableGeometry()
+
+        if avail.bottom() < full.bottom():
+            return QRect(
+                full.left(),
+                avail.bottom() + 1,
+                full.width(),
+                full.bottom() - avail.bottom(),
+            )
+        if avail.top() > full.top():
+            return QRect(full.left(), full.top(), full.width(), avail.top() - full.top())
+        if avail.left() > full.left():
+            return QRect(full.left(), full.top(), avail.left() - full.left(), full.height())
+        if avail.right() < full.right():
+            return QRect(
+                avail.right() + 1,
+                full.top(),
+                full.right() - avail.right(),
+                full.height(),
+            )
+        return QRect()
+
+    def _is_overlapping_taskbar(self) -> bool:
+        """Return True if the widget currently overlaps the taskbar or outside available area."""
+        target_screen = self._get_target_screen(self.pos(), prefer_cursor=False)
+        if target_screen is None:
+            return False
+        avail = target_screen.availableGeometry()
+        widget_rect = self.geometry()
+        if not avail.contains(widget_rect):
+            return True
+        tb_rect = self._get_taskbar_rect(target_screen)
+        return (not tb_rect.isEmpty()) and widget_rect.intersects(tb_rect)
+
+    def _get_tray_notify_logical_width(self, screen: QScreen) -> int | None:
+        """Return the logical pixel width of the Windows TrayNotifyWnd area if detectable."""
+        phys_width = get_tray_notify_width_px()
+        if phys_width is None or phys_width <= 0:
+            return None
+        dpr = max(1.0, float(screen.devicePixelRatio()))
+        return int(round(phys_width / dpr))
+
+    def _on_topmost_timer(self) -> None:
+        """Keep widget visible, unminimized, and above Windows Taskbar when active."""
+        if sys.platform != "win32":
+            return
+        if self._settings.widget_visible and self.isMinimized():
+            self.showNormal()
+        self.ensure_visible_above_taskbar(force=False)
+
+    def ensure_visible_above_taskbar(self, force: bool = False) -> None:
+        """Re-assert Win32 HWND_TOPMOST without stealing focus when topmost/over taskbar."""
+        if (
+            sys.platform != "win32"
+            or not self.isVisible()
+            or not self._settings.always_on_top
+            or self._is_menu_open
+        ):
+            return
+
+        overlapping = self._is_overlapping_taskbar()
+        if overlapping and not self._settings.allow_taskbar_placement:
+            return
+
+        target_screen = self._get_target_screen(self.pos(), prefer_cursor=False)
+        screen_w_px = 0
+        screen_h_px = 0
+        if target_screen is not None:
+            dpr = max(1.0, float(target_screen.devicePixelRatio()))
+            full = target_screen.geometry()
+            screen_w_px = int(round(full.width() * dpr))
+            screen_h_px = int(round(full.height() * dpr))
+
+        ensure_window_topmost(
+            widget_hwnd_int=int(self.winId()),
+            screen_width_px=screen_w_px,
+            screen_height_px=screen_h_px,
+            overlapping_taskbar=overlapping,
+            force=force,
+        )
+
+    def _clamp_pos_to_screens(self, pos: QPoint, prefer_cursor: bool = False) -> QPoint:
+        """Clamp coordinates inside the target monitor's allowed geometry.
+
+        When `allow_taskbar_placement` is enabled, uses full monitor geometry so the
+        widget can move anywhere on screen including inside the Windows Taskbar.
+        Otherwise clamps strictly inside `availableGeometry()`.
+        """
+        target_screen = self._get_target_screen(pos, prefer_cursor=prefer_cursor)
+        if target_screen is None:
+            return pos
+
+        geo = self._get_clamp_geometry(target_screen)
         max_x = geo.x() + geo.width() - self.width()
         max_y = geo.y() + geo.height() - self.height()
         clamped_x = max(geo.x(), min(pos.x(), max_x))
@@ -302,7 +421,11 @@ class DesktopSpeedWidget(QWidget):
         return QPoint(clamped_x, clamped_y)
 
     def _restore_and_clamp_position(self) -> None:
-        """Position widget on screen, clamping strictly to visible monitor geometry."""
+        """Position widget on screen while preserving the user's saved desired position.
+
+        Clamping against transient display states (e.g., monitor sleep or early boot DPI/screen
+        initialization) moves the widget visibly without overwriting `widget_x`/`widget_y`.
+        """
         screens = QGuiApplication.screens()
         if not screens:
             return
@@ -310,52 +433,96 @@ class DesktopSpeedWidget(QWidget):
         primary_screen = QGuiApplication.primaryScreen() or screens[0]
         primary_geo = primary_screen.availableGeometry()
 
-        target_x = self._settings.widget_x
-        target_y = self._settings.widget_y
-
-        # If no saved position, place in top-right corner of primary display
-        if target_x is None or target_y is None:
+        if self._desired_pos is None:
             target_x = primary_geo.right() - self.width() - 24
             target_y = primary_geo.top() + 40
             clamped = QPoint(target_x, target_y)
+            self._desired_pos = clamped
+            self._settings.widget_x = clamped.x()
+            self._settings.widget_y = clamped.y()
         else:
-            clamped = self._clamp_pos_to_screens(QPoint(target_x, target_y))
+            clamped = self._clamp_pos_to_screens(self._desired_pos, prefer_cursor=False)
 
         self.move(clamped)
-        self._settings.widget_x = clamped.x()
-        self._settings.widget_y = clamped.y()
+        if self._is_overlapping_taskbar():
+            QTimer.singleShot(50, lambda: self.ensure_visible_above_taskbar(force=True))
+
+    def get_persistent_position(self) -> QPoint:
+        """Return the authoritative widget coordinates to persist across restarts/reboots."""
+        if self._desired_pos is not None:
+            return QPoint(self._desired_pos)
+        return self._clamp_pos_to_screens(self.pos(), prefer_cursor=False)
 
     def snap_to_position(self, corner: str) -> None:
-        """Snap widget to predefined screen anchor points."""
+        """Snap widget to predefined screen anchor points, including inside the Taskbar."""
         screens = QGuiApplication.screens()
         if not screens:
             return
 
         primary_screen = QGuiApplication.primaryScreen() or screens[0]
-        geo = primary_screen.availableGeometry()
+        avail = primary_screen.availableGeometry()
+        full = primary_screen.geometry()
 
         if corner == "top-right":
-            x = geo.right() - self.width() - 24
-            y = geo.top() + 40
+            x = avail.right() - self.width() - 24
+            y = avail.top() + 40
         elif corner == "top-left":
-            x = geo.left() + 24
-            y = geo.top() + 40
+            x = avail.left() + 24
+            y = avail.top() + 40
         elif corner == "bottom-right":
-            x = geo.right() - self.width() - 24
-            y = geo.bottom() - self.height() - 48
+            x = avail.right() - self.width() - 24
+            y = avail.bottom() - self.height() - 48
         elif corner == "bottom-left":
-            x = geo.left() + 24
-            y = geo.bottom() - self.height() - 48
+            x = avail.left() + 24
+            y = avail.bottom() - self.height() - 48
         elif corner == "center":
-            x = geo.center().x() - self.width() // 2
-            y = geo.center().y() - self.height() // 2
+            x = avail.center().x() - self.width() // 2
+            y = avail.center().y() - self.height() // 2
+        elif corner in ("taskbar-right", "taskbar-left"):
+            # Enable taskbar placement & topmost visibility automatically when docking into taskbar
+            self._settings.allow_taskbar_placement = True
+            self._settings.always_on_top = True
+            self._update_window_flags()
+
+            tb = self._get_taskbar_rect(primary_screen)
+            if tb.isEmpty():
+                # Auto-hidden taskbar fallback: dock flush against bottom edge
+                y = full.bottom() - self.height() + 1
+                if corner == "taskbar-right":
+                    tray_w = self._get_tray_notify_logical_width(primary_screen) or 260
+                    x = full.right() - tray_w - self.width() - 8
+                else:
+                    x = full.left() + 140
+            elif tb.width() >= tb.height():
+                # Horizontal taskbar (Bottom or Top)
+                y = tb.top() + (tb.height() - self.height()) // 2
+                if corner == "taskbar-right":
+                    tray_w = self._get_tray_notify_logical_width(primary_screen) or 260
+                    x = full.right() - tray_w - self.width() - 8
+                else:
+                    x = full.left() + 140
+            else:
+                # Vertical taskbar (Left or Right)
+                x = tb.left() + (tb.width() - self.width()) // 2
+                if corner == "taskbar-right":
+                    y = full.bottom() - self.height() - 180
+                else:
+                    y = full.top() + 80
+
+            clamped_tb = self._clamp_pos_to_screens(QPoint(x, y), prefer_cursor=False)
+            x, y = clamped_tb.x(), clamped_tb.y()
         else:
             return
 
-        self.move(x, y)
+        new_point = QPoint(x, y)
+        self.move(new_point)
+        self._desired_pos = new_point
         self._settings.widget_x = x
         self._settings.widget_y = y
         self._on_save_settings(self._settings)
+        if corner in ("taskbar-right", "taskbar-left"):
+            self.ensure_visible_above_taskbar(force=True)
+            QTimer.singleShot(60, lambda: self.ensure_visible_above_taskbar(force=True))
 
     def take_screenshot(self) -> None:
         """Capture screenshot of the desktop widget and copy to clipboard."""
@@ -388,11 +555,53 @@ class DesktopSpeedWidget(QWidget):
             settings: Updated AppSettings.
             formatter: Updated SpeedFormatter.
         """
+        prev_allow_taskbar = self._settings.allow_taskbar_placement
         self._settings = settings
         self._formatter = formatter
+        if settings.widget_x is not None and settings.widget_y is not None:
+            self._desired_pos = QPoint(settings.widget_x, settings.widget_y)
         self._update_window_flags()
         self._update_arrow_glyphs()
         self._apply_styling()
+        if prev_allow_taskbar != settings.allow_taskbar_placement:
+            self._restore_and_clamp_position()
+
+    def showEvent(self, event: QShowEvent | None) -> None:
+        """Ensure taskbar Z-order after widget becomes visible."""
+        super().showEvent(event)
+        if self._is_overlapping_taskbar():
+            QTimer.singleShot(30, lambda: self.ensure_visible_above_taskbar(force=True))
+
+    def closeEvent(self, event: QCloseEvent | None) -> None:
+        """Prevent accidental Alt+F4 closes from hiding the overlay unless shutting down."""
+        if event is None:
+            return
+        if self._allow_close:
+            super().closeEvent(event)
+        else:
+            event.ignore()
+
+    def prepare_for_shutdown(self) -> None:
+        """Stop timers and allow clean window closing on application exit."""
+        self._allow_close = True
+        if self._topmost_timer.isActive():
+            self._topmost_timer.stop()
+
+    def hide_by_user(self) -> None:
+        """Explicitly hide the widget when triggered by user action (Ctrl+H / menu / tray)."""
+        self._settings.widget_visible = False
+        self.hide()
+        self._on_save_settings(self._settings)
+
+    def show_by_user(self) -> None:
+        """Restore and elevate the widget when triggered by user action or secondary launch."""
+        self._settings.widget_visible = True
+        self._restore_and_clamp_position()
+        self.showNormal()
+        self.show()
+        self.raise_()
+        self.ensure_visible_above_taskbar(force=True)
+        self._on_save_settings(self._settings)
 
     # Keyboard Shortcuts
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
@@ -413,7 +622,7 @@ class DesktopSpeedWidget(QWidget):
             self._on_exit_app()
             event.accept()
         elif key == Qt.Key.Key_H and has_ctrl:
-            self.hide()
+            self.hide_by_user()
             event.accept()
         else:
             super().keyPressEvent(event)
@@ -450,7 +659,7 @@ class DesktopSpeedWidget(QWidget):
                 self._has_moved = True
 
             new_pos = current_pos - self._drag_offset
-            clamped = self._clamp_pos_to_screens(new_pos)
+            clamped = self._clamp_pos_to_screens(new_pos, prefer_cursor=True)
             self.move(clamped)
             event.accept()
         elif event is not None:
@@ -462,11 +671,15 @@ class DesktopSpeedWidget(QWidget):
             self._is_dragging = False
             if self._has_moved:
                 self._has_moved = False
-                clamped = self._clamp_pos_to_screens(self.pos())
+                clamped = self._clamp_pos_to_screens(self.pos(), prefer_cursor=True)
                 self.move(clamped)
+                self._desired_pos = QPoint(clamped)
                 self._settings.widget_x = clamped.x()
                 self._settings.widget_y = clamped.y()
                 self._on_save_settings(self._settings)
+                if self._is_overlapping_taskbar():
+                    self.ensure_visible_above_taskbar(force=True)
+                    QTimer.singleShot(60, lambda: self.ensure_visible_above_taskbar(force=True))
             event.accept()
         elif event is not None:
             super().mouseReleaseEvent(event)
@@ -489,6 +702,21 @@ class DesktopSpeedWidget(QWidget):
         self._settings.always_on_top = checked
         self._update_window_flags()
         self._on_save_settings(self._settings)
+        if checked and self._is_overlapping_taskbar():
+            self.ensure_visible_above_taskbar(force=True)
+
+    def _toggle_allow_taskbar(self, checked: bool) -> None:
+        """Toggle whether the widget can be dragged anywhere including inside the Taskbar."""
+        self._settings.allow_taskbar_placement = checked
+        if not checked:
+            clamped = self._clamp_pos_to_screens(self.pos(), prefer_cursor=False)
+            self.move(clamped)
+            self._desired_pos = QPoint(clamped)
+            self._settings.widget_x = clamped.x()
+            self._settings.widget_y = clamped.y()
+        self._on_save_settings(self._settings)
+        if checked and self._is_overlapping_taskbar():
+            self.ensure_visible_above_taskbar(force=True)
 
     def _toggle_keep_in_taskbar(self, checked: bool) -> None:
         """Toggle presence in Windows taskbar."""
@@ -543,7 +771,7 @@ class DesktopSpeedWidget(QWidget):
         # 1. Hide (Ctrl+H)
         act_hide = menu.addAction("Hide\tCtrl+H")
         if act_hide:
-            act_hide.triggered.connect(self.hide)
+            act_hide.triggered.connect(self.hide_by_user)
 
         # 2. Setting (Ctrl+S)
         act_settings = menu.addAction("Setting\tCtrl+S")
@@ -615,8 +843,15 @@ class DesktopSpeedWidget(QWidget):
         act_lock.toggled.connect(self._toggle_lock)
         menu.addAction(act_lock)
 
+        # 10b. Allow Over Taskbar (Move Anywhere)
+        act_over_taskbar = QAction("Move Anywhere (Include Taskbar)", menu)
+        act_over_taskbar.setCheckable(True)
+        act_over_taskbar.setChecked(self._settings.allow_taskbar_placement)
+        act_over_taskbar.toggled.connect(self._toggle_allow_taskbar)
+        menu.addAction(act_over_taskbar)
+
         # 11. Keep in Taskbar
-        act_taskbar = QAction("Keep in Taskbar", menu)
+        act_taskbar = QAction("Keep App Button in Taskbar", menu)
         act_taskbar.setCheckable(True)
         act_taskbar.setChecked(self._settings.keep_in_taskbar)
         act_taskbar.toggled.connect(self._toggle_keep_in_taskbar)
@@ -640,6 +875,13 @@ class DesktopSpeedWidget(QWidget):
             act_ctr = menu_pos.addAction("Center Screen")
             if act_ctr:
                 act_ctr.triggered.connect(lambda: self.snap_to_position("center"))
+            menu_pos.addSeparator()
+            act_tb_r = menu_pos.addAction("Inside Taskbar (Right - Near Tray)")
+            if act_tb_r:
+                act_tb_r.triggered.connect(lambda: self.snap_to_position("taskbar-right"))
+            act_tb_l = menu_pos.addAction("Inside Taskbar (Left)")
+            if act_tb_l:
+                act_tb_l.triggered.connect(lambda: self.snap_to_position("taskbar-left"))
 
         menu.addSeparator()
 
@@ -732,4 +974,10 @@ class DesktopSpeedWidget(QWidget):
         if act_exit:
             act_exit.triggered.connect(self._on_exit_app)
 
-        menu.exec(event.globalPos())
+        self._is_menu_open = True
+        try:
+            menu.exec(event.globalPos())
+        finally:
+            self._is_menu_open = False
+            if self._is_overlapping_taskbar():
+                QTimer.singleShot(50, lambda: self.ensure_visible_above_taskbar(force=True))

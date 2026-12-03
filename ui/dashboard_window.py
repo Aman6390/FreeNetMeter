@@ -17,10 +17,12 @@ import logging
 import socket
 import subprocess
 from pathlib import Path
+from platform.autostart import WindowsAutostartManager
 from typing import Callable, Optional
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import (
+    QCloseEvent,
     QFont,
     QGuiApplication,
     QKeySequence,
@@ -177,12 +179,21 @@ class MasterDashboardWindow(QDialog):
         # Initial data population
         self._refresh_usage_stats()
 
+    def sync_settings(self, settings: AppSettings) -> None:
+        """Keep embedded dashboard settings checkboxes synchronized with live changes."""
+        self._settings = settings
+        self._chk_top.setChecked(settings.always_on_top)
+        self._chk_taskbar_move.setChecked(settings.allow_taskbar_placement)
+        self._chk_autostart.setChecked(settings.start_with_windows)
+
     def _on_tab_selected(self, index: int) -> None:
         """Switch stacked views on sidebar navigation."""
         if 0 <= index < self._stack.count():
             self._stack.setCurrentIndex(index)
             # Refresh tab data if applicable
-            if index == 4:
+            if index == 1:
+                self.sync_settings(self._settings)
+            elif index == 4:
                 self._refresh_test_history()
             elif index == 5:
                 self._refresh_usage_stats()
@@ -811,10 +822,17 @@ class MasterDashboardWindow(QDialog):
         self._chk_top.setChecked(self._settings.always_on_top)
         grid.addWidget(self._chk_top, 1, 0, 1, 2)
 
+        # Allow moving anywhere including Taskbar
+        self._chk_taskbar_move = QCheckBox(
+            "Allow Moving Widget Anywhere on Screen (Including Taskbar)"
+        )
+        self._chk_taskbar_move.setChecked(self._settings.allow_taskbar_placement)
+        grid.addWidget(self._chk_taskbar_move, 2, 0, 1, 2)
+
         # Autostart with Windows
         self._chk_autostart = QCheckBox("Start FreeNetMeter Automatically with Windows")
         self._chk_autostart.setChecked(self._settings.start_with_windows)
-        grid.addWidget(self._chk_autostart, 2, 0, 1, 2)
+        grid.addWidget(self._chk_autostart, 3, 0, 1, 2)
 
         layout.addLayout(grid)
 
@@ -832,7 +850,11 @@ class MasterDashboardWindow(QDialog):
         if 0 <= idx < len(intervals):
             self._settings.sample_interval_seconds = intervals[idx]
         self._settings.always_on_top = self._chk_top.isChecked()
+        self._settings.allow_taskbar_placement = self._chk_taskbar_move.isChecked()
         self._settings.start_with_windows = self._chk_autostart.isChecked()
+        autostart_mgr = WindowsAutostartManager()
+        if self._settings.start_with_windows != autostart_mgr.is_enabled():
+            autostart_mgr.set_enabled(self._settings.start_with_windows)
         self._on_save_settings(self._settings)
         QMessageBox.information(self, "Settings Saved", "Your preferences have been updated.")
 
@@ -1225,3 +1247,14 @@ class MasterDashboardWindow(QDialog):
                 color: #CBD5E1;
             }
         """)
+
+    def stop_background_tasks(self) -> None:
+        """Cleanly cancel and wait for any active speed test worker thread."""
+        if self._test_worker is not None and self._test_worker.isRunning():
+            self._test_worker.cancel()
+            self._test_worker.wait(1500)
+
+    def closeEvent(self, event: QCloseEvent | None) -> None:
+        """Ensure background workers stop cleanly when dashboard closes."""
+        self.stop_background_tasks()
+        super().closeEvent(event)

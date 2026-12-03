@@ -453,6 +453,24 @@ class SettingsDialog(QDialog):
         self._chk_autostart.setChecked(self._settings.start_with_windows)
         form.addRow("Autostart:", self._chk_autostart)
 
+        # Widget Placement & Taskbar Options
+        self._chk_always_on_top = QCheckBox("Keep floating widget always on top")
+        self._chk_always_on_top.setChecked(self._settings.always_on_top)
+        self._chk_always_on_top.toggled.connect(self._trigger_live_update)
+        form.addRow("Overlay:", self._chk_always_on_top)
+
+        self._chk_allow_taskbar = QCheckBox(
+            "Allow moving widget anywhere on screen (including Taskbar)"
+        )
+        self._chk_allow_taskbar.setChecked(self._settings.allow_taskbar_placement)
+        self._chk_allow_taskbar.toggled.connect(self._trigger_live_update)
+        form.addRow("Placement:", self._chk_allow_taskbar)
+
+        self._chk_lock_pos = QCheckBox("Lock floating widget position")
+        self._chk_lock_pos.setChecked(self._settings.locked_position)
+        self._chk_lock_pos.toggled.connect(self._trigger_live_update)
+        form.addRow("Position Lock:", self._chk_lock_pos)
+
         # Data Retention
         self._spn_retention = QSpinBox()
         self._spn_retention.setRange(0, 3650)
@@ -499,6 +517,9 @@ class SettingsDialog(QDialog):
         opacity = self._sld_opacity.value()
 
         autostart = self._chk_autostart.isChecked()
+        always_on_top = self._chk_always_on_top.isChecked()
+        allow_taskbar = self._chk_allow_taskbar.isChecked()
+        locked_position = self._chk_lock_pos.isChecked()
         retention = self._spn_retention.value()
         smoothing = self._spn_smoothing.value()
         refresh_interval = float(self._cmb_refresh_rate.currentData() or 1.0)
@@ -507,8 +528,12 @@ class SettingsDialog(QDialog):
             schema_version=self._settings.schema_version,
             widget_x=self._settings.widget_x,
             widget_y=self._settings.widget_y,
-            locked_position=self._settings.locked_position,
+            locked_position=locked_position,
             widget_visible=self._settings.widget_visible,
+            always_on_top=always_on_top,
+            keep_in_taskbar=self._settings.keep_in_taskbar,
+            allow_taskbar_placement=allow_taskbar,
+            auto_select_nic=self._settings.auto_select_nic,
             selected_interfaces=selected,
             excluded_keywords=keywords,
             unit_system=unit_sys,

@@ -91,5 +91,15 @@ Write-Host ""
 
 if ($LaunchAfterInstall) {
     Write-Host "Launching FreeNetMeter..." -ForegroundColor Cyan
-    Start-Process -FilePath $ExePath -WorkingDirectory $InstallDir
+    try {
+        $procResult = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+            CommandLine = "`"$ExePath`""
+            CurrentDirectory = $InstallDir
+        } -ErrorAction Stop
+        if ($procResult.ReturnValue -ne 0) {
+            Start-Process -FilePath $ExePath -WorkingDirectory $InstallDir
+        }
+    } catch {
+        Start-Process -FilePath $ExePath -WorkingDirectory $InstallDir
+    }
 }

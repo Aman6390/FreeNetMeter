@@ -89,5 +89,6 @@ DEFAULT_COLOR_DOWNLOAD: str = "#00E676"  # Vibrant Apple/Material Green
 DEFAULT_COLOR_UPLOAD: str = "#29B6F6"  # Vibrant Cyan/Light Blue
 DEFAULT_BACKGROUND_OPACITY: int = 85  # 20 to 100 percentage
 DEFAULT_LOCKED_POSITION: bool = False
+DEFAULT_ALLOW_TASKBAR_PLACEMENT: bool = True
 DEFAULT_START_WITH_WINDOWS: bool = False
 DEFAULT_DATA_RETENTION_DAYS: int = 0  # 0 means retain forever

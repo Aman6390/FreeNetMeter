@@ -133,3 +133,26 @@ def test_utf8_with_bom_handling(tmp_path: Path) -> None:
     assert loaded.font_size == 16
     assert loaded.widget_x == 500
     assert loaded.widget_y == 300
+
+
+def test_taskbar_placement_setting_round_trip(tmp_path: Path) -> None:
+    """Verify allow_taskbar_placement and overlay flags persist across saves/reboots."""
+    settings_file = tmp_path / "settings.json"
+    store = SettingsStore(file_path=settings_file)
+
+    original = AppSettings(
+        widget_x=1620,
+        widget_y=1040,
+        allow_taskbar_placement=True,
+        always_on_top=True,
+        keep_in_taskbar=False,
+        start_with_windows=True,
+    )
+    store.save(original)
+
+    reloaded = store.load()
+    assert reloaded.widget_x == 1620
+    assert reloaded.widget_y == 1040
+    assert reloaded.allow_taskbar_placement is True
+    assert reloaded.always_on_top is True
+    assert reloaded.start_with_windows is True

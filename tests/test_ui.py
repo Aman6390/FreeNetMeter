@@ -254,3 +254,132 @@ def test_widget_click_and_drag_does_not_vanish() -> None:
     widget.mouseReleaseEvent(release_ev)
     assert widget.isVisible()
     assert len(saved) == 1
+
+
+def test_widget_taskbar_placement_and_reboot_persistence() -> None:
+    """Verify widget can be placed inside taskbar, snapped cleanly, and preserves saved position."""
+    from PyQt6.QtCore import QPoint, QRect
+
+    _ = get_qapp()
+
+    class FakeScreen:
+        def geometry(self) -> QRect:
+            return QRect(0, 0, 1920, 1080)
+
+        def availableGeometry(self) -> QRect:
+            return QRect(0, 0, 1920, 1040)
+
+        def devicePixelRatio(self) -> float:
+            return 1.0
+
+    fake_screen = FakeScreen()
+    settings = AppSettings(widget_x=1750, widget_y=1040, allow_taskbar_placement=True)
+    formatter = SpeedFormatter()
+    saved: list[AppSettings] = []
+
+    widget = DesktopSpeedWidget(
+        settings=settings,
+        formatter=formatter,
+        on_open_settings=lambda: None,
+        on_open_usage=lambda: None,
+        on_exit_app=lambda: None,
+        on_save_settings=lambda s: saved.append(s),
+    )
+    widget._get_target_screen = lambda pos, prefer_cursor=False: fake_screen  # type: ignore[method-assign,assignment,return-value]
+
+    # 1. With allow_taskbar_placement=True, y=1040 (inside 40px taskbar) is preserved
+    clamped_inside = widget._clamp_pos_to_screens(QPoint(1750, 1040))
+    assert clamped_inside == QPoint(1750, 1040)
+
+    # 2. Toggling allow_taskbar_placement=False pulls widget strictly above taskbar (avail bottom)
+    widget.move(1750, 1040)
+    widget._toggle_allow_taskbar(False)
+    assert widget.y() == 1000
+    assert widget.get_persistent_position() == QPoint(1750, 1000)
+
+    # 3. Transient small screen must NOT overwrite saved 1920x1080 taskbar coordinates
+    widget._toggle_allow_taskbar(True)
+    widget._desired_pos = QPoint(1750, 1040)
+    settings.widget_x = 1750
+    settings.widget_y = 1040
+
+    class SmallScreen:
+        def geometry(self) -> QRect:
+            return QRect(0, 0, 1024, 768)
+
+        def availableGeometry(self) -> QRect:
+            return QRect(0, 0, 1024, 728)
+
+    small_screen = SmallScreen()
+    widget._get_target_screen = lambda pos, prefer_cursor=False: small_screen  # type: ignore[method-assign,assignment,return-value]
+    widget._restore_and_clamp_position()
+    assert widget.x() <= 1024 - widget.width()
+    assert widget.y() <= 768 - widget.height()
+    # Authoritative saved position remains intact for when full monitor returns after reboot
+    assert widget.get_persistent_position() == QPoint(1750, 1040)
+
+    widget._get_target_screen = lambda pos, prefer_cursor=False: fake_screen  # type: ignore[method-assign,assignment,return-value]
+    widget._restore_and_clamp_position()
+    assert widget.pos() == QPoint(1750, 1040)
+
+    # 4. Taskbar snap presets work on real screens and enable taskbar placement
+    widget_real = DesktopSpeedWidget(
+        settings=AppSettings(allow_taskbar_placement=False, always_on_top=False),
+        formatter=formatter,
+        on_open_settings=lambda: None,
+        on_open_usage=lambda: None,
+        on_exit_app=lambda: None,
+        on_save_settings=lambda s: saved.append(s),
+    )
+    widget_real.snap_to_position("taskbar-right")
+    assert widget_real._settings.allow_taskbar_placement is True
+    assert widget_real._settings.always_on_top is True
+    assert widget_real.get_persistent_position() == widget_real.pos()
+
+
+def test_widget_resists_accidental_close_and_raises_topmost() -> None:
+    """Verify Alt+F4/close is ignored until shutdown and Win64 topmost call succeeds."""
+    import sys
+    from platform.win32_window import ensure_window_topmost
+
+    _ = get_qapp()
+    saved: list[AppSettings] = []
+    settings = AppSettings(widget_x=100, widget_y=100)
+    widget = DesktopSpeedWidget(
+        settings=settings,
+        formatter=SpeedFormatter(),
+        on_open_settings=lambda: None,
+        on_open_usage=lambda: None,
+        on_exit_app=lambda: None,
+        on_save_settings=lambda s: saved.append(s),
+    )
+    widget.show()
+    assert widget.isVisible()
+
+    # Accidental close (e.g. Alt+F4) must NOT hide widget
+    widget.close()
+    assert widget.isVisible()
+
+    # Explicit user hide/show toggles visibility flag cleanly
+    widget.hide_by_user()
+    assert not widget.isVisible()
+    assert settings.widget_visible is False
+
+    widget.show_by_user()
+    assert widget.isVisible()
+    assert settings.widget_visible is True
+
+    # Win64 typed SetWindowPos must succeed cleanly with real HWND
+    if sys.platform == "win32":
+        ok = ensure_window_topmost(
+            widget_hwnd_int=int(widget.winId()),
+            screen_width_px=1920,
+            screen_height_px=1080,
+            overlapping_taskbar=True,
+            force=True,
+        )
+        assert ok is True
+
+    widget.prepare_for_shutdown()
+    widget.close()
+    assert not widget.isVisible()

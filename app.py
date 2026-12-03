@@ -15,7 +15,8 @@ from logging.handlers import RotatingFileHandler
 from platform.autostart import WindowsAutostartManager
 from platform.single_instance import SingleInstanceGuard
 
-from PyQt6.QtCore import QObject
+from PyQt6.QtCore import QObject, QTimer
+from PyQt6.QtGui import QSessionManager
 from PyQt6.QtWidgets import QApplication
 
 from core.constants import (
@@ -143,8 +144,9 @@ class FreeNetMeterApp(QObject):
         if self._guard:
             self._guard.activation_requested.connect(self._handle_activate_requested)
 
-        # Connect application aboutToQuit signal to ensure clean shutdown
+        # Connect application aboutToQuit and OS session end signals to ensure clean persistence on reboot
         self._qapp.aboutToQuit.connect(self.shutdown)
+        self._qapp.commitDataRequest.connect(self._handle_session_commit)
 
     def _setup_logging(self) -> None:
         """Initialize rotating log handler in %APPDATA%/FreeNetMeter/logs."""
@@ -184,8 +186,20 @@ class FreeNetMeterApp(QObject):
         self._widget.show()
         self._widget.raise_()
         self._widget.activateWindow()
+        self._widget.ensure_visible_above_taskbar(force=True)
         self._settings.widget_visible = True
+
+        # Re-verify restored position and taskbar Z-order shortly after Windows login/boot settles
+        QTimer.singleShot(1500, self._stabilize_widget_after_startup)
+        QTimer.singleShot(4000, self._stabilize_widget_after_startup)
         logger.info("%s started successfully.", APP_NAME)
+
+    def _stabilize_widget_after_startup(self) -> None:
+        """Re-apply saved widget position & taskbar Z-order once desktop shell finishes loading."""
+        if getattr(self, "_is_shutting_down", False) or not self._widget.isVisible():
+            return
+        self._widget._restore_and_clamp_position()
+        self._widget.ensure_visible_above_taskbar(force=True)
 
     def _handle_speed_update(self, sample: SpeedSample) -> None:
         """Route calculated speeds from worker thread to widget, tray icon, and stopwatch."""
@@ -199,10 +213,7 @@ class FreeNetMeterApp(QObject):
     def _handle_activate_requested(self) -> None:
         """Handle secondary launch: restore widget and bring window to front."""
         logger.info("Activation requested: bringing widget to front.")
-        self._widget._restore_and_clamp_position()
-        self._widget.show()
-        self._widget.raise_()
-        self._widget.activateWindow()
+        self._widget.show_by_user()
 
     def open_settings_dialog(self, initial_tab: int = 0) -> None:
         """Open the interactive settings configuration dialog."""
@@ -294,6 +305,8 @@ class FreeNetMeterApp(QObject):
         # Update widget presentation live
         self._widget.apply_settings(self._settings, self._formatter)
         self._tray.set_formatter(self._formatter)
+        if self._dashboard_window is not None:
+            self._dashboard_window.sync_settings(self._settings)
 
         # Update worker filtering parameters
         self._interface_filter.set_excluded_keywords(self._settings.excluded_keywords)
@@ -311,6 +324,23 @@ class FreeNetMeterApp(QObject):
         except Exception as exc:
             logger.error("Failed to persist settings: %s", exc)
 
+    def _handle_session_commit(self, _manager: QSessionManager) -> None:
+        """Persist widget position and flush usage before Windows logoff or reboot."""
+        logger.info("Windows session commit/reboot requested: persisting state...")
+        self._persist_widget_state()
+        self._worker.trigger_immediate_flush()
+
+    def _persist_widget_state(self) -> None:
+        """Save authoritative widget position and visibility to settings store."""
+        pos = self._widget.get_persistent_position()
+        self._settings.widget_x = pos.x()
+        self._settings.widget_y = pos.y()
+        self._settings.widget_visible = self._widget.isVisible()
+        try:
+            self._settings_store.save(self._settings)
+        except Exception as exc:
+            logger.error("Error saving settings on exit: %s", exc)
+
     def shutdown(self) -> None:
         """Cleanly terminate worker threads, flush usage, close database, and release locks."""
         if getattr(self, "_is_shutting_down", False):
@@ -319,20 +349,16 @@ class FreeNetMeterApp(QObject):
 
         logger.info("Commencing clean application shutdown...")
 
-        # 1. Stop background worker thread safely
+        # 1. Stop background worker thread and any dashboard workers safely
+        self._widget.prepare_for_shutdown()
+        if self._dashboard_window is not None:
+            self._dashboard_window.stop_background_tasks()
         if self._worker.isRunning():
             self._worker.requestInterruption()
             self._worker.wait(2000)
 
-        # 2. Save current widget coordinates (clamped to screen boundaries) and visibility
-        clamped = self._widget._clamp_pos_to_screens(self._widget.pos())
-        self._settings.widget_x = clamped.x()
-        self._settings.widget_y = clamped.y()
-        self._settings.widget_visible = self._widget.isVisible()
-        try:
-            self._settings_store.save(self._settings)
-        except Exception as exc:
-            logger.error("Error saving settings on exit: %s", exc)
+        # 2. Save authoritative widget coordinates and visibility
+        self._persist_widget_state()
 
         # 3. Cleanly remove system tray icon to avoid Windows ghost icons
         self._tray.shutdown()

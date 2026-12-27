@@ -197,3 +197,66 @@ def test_master_dashboard_window_flow(tmp_path: Path) -> None:
         selected_interfaces=("Wi-Fi",),
     )
     win.update_live_speeds(sample)
+
+
+def test_usage_counter_dashboard_cap_and_source(tmp_path: Path) -> None:
+    """Verify Usage Counter tab: session totals, source filter, and daily/monthly cap."""
+    import datetime
+
+    from core.speed_calculator import InterfaceSpeedResult
+    from core.usage_accumulator import UsageAccumulator
+
+    _ = get_qapp()
+    db = UsageDatabase(db_path=tmp_path / "uc_test.db")
+    acc = UsageAccumulator()
+    today_str = datetime.date.today().isoformat()
+
+    acc.record_sample(
+        {
+            "Wi-Fi": InterfaceSpeedResult("Wi-Fi", 0.0, 0.0, 0.0, 0.0, 200_000, 100_000),
+            "Ethernet": InterfaceSpeedResult("Ethernet", 0.0, 0.0, 0.0, 0.0, 400_000, 50_000),
+        },
+        override_date=today_str,
+    )
+    db.record_usage_batch(acc.flush_pending())
+    # Add post-flush session delta
+    acc.record_sample(
+        {"Wi-Fi": InterfaceSpeedResult("Wi-Fi", 0.0, 0.0, 0.0, 0.0, 50_000, 25_000)},
+        override_date=today_str,
+    )
+
+    assert acc.get_session_totals("Wi-Fi") == (250_000, 125_000)
+    assert db.get_summary(today_str, interface_name="Ethernet").today_total == 450_000
+
+    settings = AppSettings()
+    saved: list[AppSettings] = []
+    win = MasterDashboardWindow(
+        usage_database=db,
+        settings=settings,
+        formatter=SpeedFormatter(),
+        on_save_settings=lambda s: saved.append(s),
+        usage_accumulator=acc,
+    )
+
+    win._sidebar.select_index(6)
+    assert win._stack.currentIndex() == 6
+
+    # Switch to Daily cap of 10 MB
+    win._btn_cap_daily.setChecked(True)
+    win._spin_cap_value.setValue(10.0)
+    win._cmb_cap_unit.setCurrentText("MB")
+    win._on_cap_changed()
+    assert settings.usage_cap_period == "daily"
+    assert settings.usage_cap_value == 10.0
+    assert settings.usage_cap_unit == "MB"
+    assert "Today:" in win._cap_progress.format()
+
+    # Switch source to Wi-Fi
+    idx_wifi = win._cmb_usage_source.findData("Wi-Fi")
+    assert idx_wifi >= 0
+    win._cmb_usage_source.setCurrentIndex(idx_wifi)
+    assert settings.usage_source_interface == "Wi-Fi"
+
+    # Reset session
+    win._on_reset_session_clicked()
+    assert acc.get_session_totals("all") == (0, 0)

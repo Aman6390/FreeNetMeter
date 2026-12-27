@@ -190,58 +190,71 @@ class UsageDatabase:
         finally:
             conn.close()
 
-    def get_summary(self, today_date_str: str) -> UsageSummary:
+    def get_summary(
+        self,
+        today_date_str: str,
+        interface_name: str | None = None,
+    ) -> UsageSummary:
         """Calculate aggregate usage metrics for today, last 7 days, last 30 days, and all time.
 
         Args:
             today_date_str: Current local date string 'YYYY-MM-DD'.
+            interface_name: Optional interface filter ('all' or None for all interfaces).
 
         Returns:
             UsageSummary with byte totals.
         """
+        iface = interface_name if interface_name and interface_name != "all" else None
+        iface_clause = " AND interface = ?" if iface else ""
+        iface_where = " WHERE interface = ?" if iface else ""
+        iface_param = (iface,) if iface else ()
+
         conn = self._get_connection()
         try:
             # Today's total
             cur = conn.execute(
-                """
+                f"""
                 SELECT COALESCE(SUM(bytes_recv), 0) AS recv, COALESCE(SUM(bytes_sent), 0) AS sent
                 FROM daily_usage
-                WHERE date = ?;
+                WHERE date = ?{iface_clause};
                 """,
-                (today_date_str,),
+                (today_date_str, *iface_param),
             )
             row_today = cur.fetchone()
             today_recv, today_sent = row_today["recv"], row_today["sent"]
 
             # Last 7 days (weekly)
             cur = conn.execute(
-                """
+                f"""
                 SELECT COALESCE(SUM(bytes_recv), 0) AS recv, COALESCE(SUM(bytes_sent), 0) AS sent
                 FROM daily_usage
-                WHERE date >= date(?, '-6 days') AND date <= ?;
+                WHERE date >= date(?, '-6 days') AND date <= ?{iface_clause};
                 """,
-                (today_date_str, today_date_str),
+                (today_date_str, today_date_str, *iface_param),
             )
             row_week = cur.fetchone()
             week_recv, week_sent = row_week["recv"], row_week["sent"]
 
             # Last 30 days (monthly)
             cur = conn.execute(
-                """
+                f"""
                 SELECT COALESCE(SUM(bytes_recv), 0) AS recv, COALESCE(SUM(bytes_sent), 0) AS sent
                 FROM daily_usage
-                WHERE date >= date(?, '-29 days') AND date <= ?;
+                WHERE date >= date(?, '-29 days') AND date <= ?{iface_clause};
                 """,
-                (today_date_str, today_date_str),
+                (today_date_str, today_date_str, *iface_param),
             )
             row_month = cur.fetchone()
             month_recv, month_sent = row_month["recv"], row_month["sent"]
 
             # All time
-            cur = conn.execute("""
+            cur = conn.execute(
+                f"""
                 SELECT COALESCE(SUM(bytes_recv), 0) AS recv, COALESCE(SUM(bytes_sent), 0) AS sent
-                FROM daily_usage;
-                """)
+                FROM daily_usage{iface_where};
+                """,
+                iface_param,
+            )
             row_all = cur.fetchone()
             all_recv, all_sent = row_all["recv"], row_all["sent"]
 
@@ -255,6 +268,39 @@ class UsageDatabase:
                 all_time_recv=all_recv,
                 all_time_sent=all_sent,
             )
+        finally:
+            conn.close()
+
+    def get_daily_totals(
+        self,
+        today_date_str: str,
+        days: int = 7,
+        interface_name: str | None = None,
+    ) -> dict[str, tuple[int, int]]:
+        """Return {date_str: (bytes_recv, bytes_sent)} for the last N days up to today_date_str."""
+        iface = interface_name if interface_name and interface_name != "all" else None
+        iface_clause = " AND interface = ?" if iface else ""
+        params: tuple[str, ...] = (
+            (today_date_str, today_date_str, iface)
+            if iface
+            else (today_date_str, today_date_str)
+        )
+        offset = f"-{max(0, days - 1)} days"
+        conn = self._get_connection()
+        try:
+            cur = conn.execute(
+                f"""
+                SELECT date,
+                       COALESCE(SUM(bytes_recv), 0) AS recv,
+                       COALESCE(SUM(bytes_sent), 0) AS sent
+                FROM daily_usage
+                WHERE date >= date(?, '{offset}') AND date <= ?{iface_clause}
+                GROUP BY date
+                ORDER BY date ASC;
+                """,
+                params,
+            )
+            return {row["date"]: (row["recv"], row["sent"]) for row in cur}
         finally:
             conn.close()
 

@@ -41,7 +41,7 @@ NAV_ITEMS = [
     ("⏱️", "Speed Test"),
     ("🕒", "Test History"),
     ("📊", "Usage Stats"),
-    ("🥧", "Data Plan"),
+    ("🧮", "Usage Counter"),
     ("📶", "WiFi"),
     ("🌐", "Network Info"),
     ("🔌", "Network Interface"),

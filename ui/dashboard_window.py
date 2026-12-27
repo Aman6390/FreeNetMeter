@@ -29,9 +29,11 @@ from PyQt6.QtGui import (
     QShortcut,
 )
 from PyQt6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -57,6 +59,7 @@ from core.speed_test_engine import (
     SpeedTestResult,
     SpeedTestWorker,
 )
+from core.usage_accumulator import UsageAccumulator
 from storage.settings_store import AppSettings
 from storage.usage_database import UsageDatabase
 from ui.assets import create_app_icon
@@ -64,6 +67,7 @@ from ui.widgets.analog_gauge import AnalogSpeedometerGauge
 from ui.widgets.live_graph import LiveSpeedLatencyGraph
 from ui.widgets.sidebar import NavigationSidebar
 from ui.widgets.system_badges import SystemBadgesBar
+from ui.widgets.usage_chart import UsageBarChart
 
 logger = logging.getLogger("FreeNetMeter.Dashboard")
 
@@ -78,6 +82,7 @@ class MasterDashboardWindow(QDialog):
         formatter: SpeedFormatter,
         on_save_settings: Callable[[AppSettings], None],
         on_refresh_connection: Optional[Callable[[], None]] = None,
+        usage_accumulator: Optional[UsageAccumulator] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -86,6 +91,7 @@ class MasterDashboardWindow(QDialog):
         self._formatter = formatter
         self._on_save_settings = on_save_settings
         self._on_refresh_connection = on_refresh_connection
+        self._accumulator = usage_accumulator
 
         # Speed test engine worker
         self._test_worker: Optional[SpeedTestWorker] = None
@@ -185,6 +191,7 @@ class MasterDashboardWindow(QDialog):
         self._chk_top.setChecked(settings.always_on_top)
         self._chk_taskbar_move.setChecked(settings.allow_taskbar_placement)
         self._chk_autostart.setChecked(settings.start_with_windows)
+        self._sync_usage_counter_controls()
 
     def _on_tab_selected(self, index: int) -> None:
         """Switch stacked views on sidebar navigation."""
@@ -197,6 +204,8 @@ class MasterDashboardWindow(QDialog):
                 self._refresh_test_history()
             elif index == 5:
                 self._refresh_usage_stats()
+            elif index == 6:
+                self._refresh_usage_counter()
             elif index == 10:
                 self._refresh_processes()
 
@@ -679,8 +688,8 @@ class MasterDashboardWindow(QDialog):
         cards_layout = QHBoxLayout()
         cards_layout.setSpacing(12)
 
-        self._dash_live_down = self._create_accent_card("Current Download", "0.0 B/s", "#00E676")
-        self._dash_live_up = self._create_accent_card("Current Upload", "0.0 B/s", "#007AFF")
+        self._dash_live_down = self._create_accent_card("Current Download", "0.0 KB/s", "#00E676")
+        self._dash_live_up = self._create_accent_card("Current Upload", "0.0 KB/s", "#007AFF")
         self._dash_today_total = self._create_accent_card("Today's Total Usage", "--", "#EAB308")
 
         cards_layout.addWidget(self._dash_live_down)
@@ -791,6 +800,9 @@ class MasterDashboardWindow(QDialog):
         lbl_u = self._dash_live_up.findChild(QLabel, "val")
         if lbl_u:
             lbl_u.setText(f_up.full_str)
+
+        if self._stack.currentIndex() == 6:
+            self._refresh_usage_counter_values()
 
     # =========================================================================
     # TAB 1: SETTINGS EMBEDDED
@@ -934,41 +946,457 @@ class MasterDashboardWindow(QDialog):
                 lbl_card.setText(self._formatter.format_bytes_total(val))
 
     # =========================================================================
-    # TAB 6: DATA PLAN TRACKER
+    # TAB 6: USAGE COUNTER DASHBOARD
     # =========================================================================
+    def _create_usage_counter_card(
+        self, title: str
+    ) -> tuple[QFrame, QLabel, QLabel, QLabel]:
+        """Build a compact Apple-style usage counter card with total + ↓/↑ splits."""
+        card = QFrame()
+        card.setStyleSheet("""
+            QFrame {
+                background-color: #1E222D;
+                border: 1px solid #262934;
+                border-radius: 10px;
+            }
+        """)
+        v = QVBoxLayout(card)
+        v.setContentsMargins(14, 12, 14, 12)
+        v.setSpacing(6)
+
+        lbl_title = QLabel(title)
+        lbl_title.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
+        lbl_title.setStyleSheet("color: #94A3B8; border: none;")
+
+        lbl_total = QLabel("0 B")
+        lbl_total.setFont(QFont("Segoe UI", 16, QFont.Weight.Bold))
+        lbl_total.setStyleSheet("color: #F8FAFC; border: none;")
+
+        split_row = QHBoxLayout()
+        split_row.setSpacing(10)
+
+        lbl_down = QLabel("↓ 0 B")
+        lbl_down.setFont(QFont("Segoe UI", 8, QFont.Weight.Medium))
+        lbl_down.setStyleSheet("color: #00E676; border: none;")
+
+        lbl_up = QLabel("↑ 0 B")
+        lbl_up.setFont(QFont("Segoe UI", 8, QFont.Weight.Medium))
+        lbl_up.setStyleSheet("color: #007AFF; border: none;")
+
+        split_row.addWidget(lbl_down)
+        split_row.addWidget(lbl_up)
+        split_row.addStretch(1)
+
+        v.addWidget(lbl_title)
+        v.addWidget(lbl_total)
+        v.addLayout(split_row)
+        return card, lbl_total, lbl_down, lbl_up
+
     def _create_data_plan_view(self) -> QWidget:
+        """Construct the Usage Counter Dashboard with source selection & Daily/Monthly cap."""
         widget = QWidget()
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(14)
 
-        lbl = QLabel("Monthly Data Plan & Quota Tracking")
-        lbl.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
-        lbl.setStyleSheet("color: #FFFFFF;")
-        layout.addWidget(lbl)
+        # 1. Header Row: Title + Source Selector + Reset Session
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(10)
 
-        p_bar = QProgressBar()
-        p_bar.setValue(24)
-        p_bar.setTextVisible(True)
-        p_bar.setFormat("120 GB used of 500 GB (24%)")
-        p_bar.setFixedHeight(24)
-        p_bar.setStyleSheet("""
-            QProgressBar {
+        lbl = QLabel("Usage Counter")
+        lbl.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
+        lbl.setStyleSheet("color: #FFFFFF;")
+        hdr_row.addWidget(lbl)
+        hdr_row.addStretch(1)
+
+        lbl_src = QLabel("Source:")
+        lbl_src.setFont(QFont("Segoe UI", 9))
+        lbl_src.setStyleSheet("color: #94A3B8;")
+        hdr_row.addWidget(lbl_src)
+
+        self._cmb_usage_source = QComboBox()
+        self._cmb_usage_source.setMinimumWidth(170)
+        self._cmb_usage_source.setStyleSheet("""
+            QComboBox {
                 background-color: #1E222D;
+                color: #F8FAFC;
                 border: 1px solid #334155;
-                border-radius: 6px;
+                border-radius: 7px;
+                padding: 5px 10px;
+            }
+            QComboBox::drop-down { border: none; }
+            QComboBox QAbstractItemView {
+                background-color: #1E222D;
+                color: #F8FAFC;
+                selection-background-color: #007AFF;
+            }
+        """)
+        self._cmb_usage_source.addItem("All Interfaces", "all")
+        self._cmb_usage_source.currentIndexChanged.connect(self._on_usage_source_changed)
+        hdr_row.addWidget(self._cmb_usage_source)
+
+        self._btn_reset_session = QPushButton("Reset Session")
+        self._btn_reset_session.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_reset_session.setStyleSheet("""
+            QPushButton {
+                background-color: #1E222D;
+                color: #E2E8F0;
+                border: 1px solid #334155;
+                border-radius: 7px;
+                padding: 6px 12px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #2E384D;
+                border-color: #475569;
+            }
+        """)
+        self._btn_reset_session.clicked.connect(self._on_reset_session_clicked)
+        hdr_row.addWidget(self._btn_reset_session)
+        layout.addLayout(hdr_row)
+
+        # 2. Four Summary Counter Cards: Session, Today, This Week, This Month
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(12)
+
+        card_sess, self._uc_sess_tot, self._uc_sess_down, self._uc_sess_up = (
+            self._create_usage_counter_card("Session")
+        )
+        card_today, self._uc_today_tot, self._uc_today_down, self._uc_today_up = (
+            self._create_usage_counter_card("Today")
+        )
+        card_week, self._uc_week_tot, self._uc_week_down, self._uc_week_up = (
+            self._create_usage_counter_card("This Week")
+        )
+        card_month, self._uc_month_tot, self._uc_month_down, self._uc_month_up = (
+            self._create_usage_counter_card("This Month")
+        )
+
+        for card in (card_sess, card_today, card_week, card_month):
+            cards_row.addWidget(card, 1)
+        layout.addLayout(cards_row)
+
+        # 3. Data Cap & Quota Card (Daily/Monthly toggle + editable cap + progress bar)
+        cap_card = QFrame()
+        cap_card.setStyleSheet("""
+            QFrame {
+                background-color: #1E222D;
+                border: 1px solid #262934;
+                border-radius: 10px;
+            }
+        """)
+        cap_layout = QVBoxLayout(cap_card)
+        cap_layout.setContentsMargins(16, 14, 16, 14)
+        cap_layout.setSpacing(10)
+
+        cap_hdr = QHBoxLayout()
+        cap_hdr.setSpacing(10)
+
+        lbl_cap_title = QLabel("Data Cap & Quota")
+        lbl_cap_title.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        lbl_cap_title.setStyleSheet("color: #F8FAFC; border: none;")
+        cap_hdr.addWidget(lbl_cap_title)
+        cap_hdr.addStretch(1)
+
+        # Segmented Daily | Monthly pill toggle
+        pill_style = """
+            QPushButton {
+                background-color: #16181F;
+                color: #94A3B8;
+                border: 1px solid #334155;
+                padding: 4px 12px;
+                font-weight: 600;
+            }
+            QPushButton:checked {
+                background-color: #007AFF;
+                color: #FFFFFF;
+                border-color: #007AFF;
+            }
+        """
+        self._btn_cap_daily = QPushButton("Daily")
+        self._btn_cap_daily.setCheckable(True)
+        self._btn_cap_daily.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_cap_daily.setStyleSheet(
+            pill_style + "QPushButton { border-top-left-radius: 7px; border-bottom-left-radius: 7px; }"
+        )
+
+        self._btn_cap_monthly = QPushButton("Monthly")
+        self._btn_cap_monthly.setCheckable(True)
+        self._btn_cap_monthly.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_cap_monthly.setStyleSheet(
+            pill_style + "QPushButton { border-top-right-radius: 7px; border-bottom-right-radius: 7px; border-left: none; }"
+        )
+
+        self._cap_period_group = QButtonGroup(self)
+        self._cap_period_group.setExclusive(True)
+        self._cap_period_group.addButton(self._btn_cap_daily)
+        self._cap_period_group.addButton(self._btn_cap_monthly)
+        self._btn_cap_daily.clicked.connect(lambda: self._on_cap_changed())
+        self._btn_cap_monthly.clicked.connect(lambda: self._on_cap_changed())
+
+        toggle_row = QHBoxLayout()
+        toggle_row.setSpacing(0)
+        toggle_row.addWidget(self._btn_cap_daily)
+        toggle_row.addWidget(self._btn_cap_monthly)
+        cap_hdr.addLayout(toggle_row)
+
+        lbl_cap_eq = QLabel("Cap:")
+        lbl_cap_eq.setFont(QFont("Segoe UI", 9))
+        lbl_cap_eq.setStyleSheet("color: #94A3B8; border: none; margin-left: 8px;")
+        cap_hdr.addWidget(lbl_cap_eq)
+
+        self._spin_cap_value = QDoubleSpinBox()
+        self._spin_cap_value.setRange(0.1, 100000.0)
+        self._spin_cap_value.setDecimals(1)
+        self._spin_cap_value.setSingleStep(5.0)
+        self._spin_cap_value.setFixedWidth(88)
+        self._spin_cap_value.setStyleSheet("""
+            QDoubleSpinBox {
+                background-color: #16181F;
+                color: #F8FAFC;
+                border: 1px solid #334155;
+                border-radius: 7px;
+                padding: 4px 8px;
+            }
+        """)
+        self._spin_cap_value.editingFinished.connect(self._on_cap_changed)
+        cap_hdr.addWidget(self._spin_cap_value)
+
+        self._cmb_cap_unit = QComboBox()
+        self._cmb_cap_unit.addItems(["MB", "GB", "TB"])
+        self._cmb_cap_unit.setFixedWidth(64)
+        self._cmb_cap_unit.setStyleSheet("""
+            QComboBox {
+                background-color: #16181F;
+                color: #F8FAFC;
+                border: 1px solid #334155;
+                border-radius: 7px;
+                padding: 4px 8px;
+            }
+            QComboBox::drop-down { border: none; }
+            QComboBox QAbstractItemView {
+                background-color: #1E222D;
+                color: #F8FAFC;
+                selection-background-color: #007AFF;
+            }
+        """)
+        self._cmb_cap_unit.currentIndexChanged.connect(self._on_cap_changed)
+        cap_hdr.addWidget(self._cmb_cap_unit)
+
+        cap_layout.addLayout(cap_hdr)
+
+        self._cap_progress = QProgressBar()
+        self._cap_progress.setFixedHeight(22)
+        self._cap_progress.setTextVisible(True)
+        self._cap_progress.setRange(0, 1000)
+        cap_layout.addWidget(self._cap_progress)
+        layout.addWidget(cap_card)
+
+        # 4. Last 7 Days Chart Card
+        chart_card = QFrame()
+        chart_card.setStyleSheet("""
+            QFrame {
+                background-color: #1E222D;
+                border: 1px solid #262934;
+                border-radius: 10px;
+            }
+        """)
+        chart_layout = QVBoxLayout(chart_card)
+        chart_layout.setContentsMargins(16, 12, 16, 12)
+        chart_layout.setSpacing(6)
+
+        lbl_chart = QLabel("Last 7 Days")
+        lbl_chart.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        lbl_chart.setStyleSheet("color: #F8FAFC; border: none;")
+        chart_layout.addWidget(lbl_chart)
+
+        self._usage_bar_chart = UsageBarChart(self._formatter, self)
+        chart_layout.addWidget(self._usage_bar_chart, 1)
+        layout.addWidget(chart_card, 1)
+
+        self._sync_usage_counter_controls()
+        return widget
+
+    def _sync_usage_counter_controls(self) -> None:
+        """Synchronize Usage Counter controls with current AppSettings."""
+        if not hasattr(self, "_btn_cap_daily"):
+            return
+        for w in (
+            self._btn_cap_daily,
+            self._btn_cap_monthly,
+            self._spin_cap_value,
+            self._cmb_cap_unit,
+            self._cmb_usage_source,
+        ):
+            w.blockSignals(True)
+
+        if self._settings.usage_cap_period == "daily":
+            self._btn_cap_daily.setChecked(True)
+        else:
+            self._btn_cap_monthly.setChecked(True)
+
+        self._spin_cap_value.setValue(self._settings.usage_cap_value)
+        idx_u = self._cmb_cap_unit.findText(self._settings.usage_cap_unit)
+        if idx_u >= 0:
+            self._cmb_cap_unit.setCurrentIndex(idx_u)
+
+        idx_s = self._cmb_usage_source.findData(self._settings.usage_source_interface)
+        if idx_s >= 0:
+            self._cmb_usage_source.setCurrentIndex(idx_s)
+
+        for w in (
+            self._btn_cap_daily,
+            self._btn_cap_monthly,
+            self._spin_cap_value,
+            self._cmb_cap_unit,
+            self._cmb_usage_source,
+        ):
+            w.blockSignals(False)
+
+    def _populate_usage_sources(self) -> None:
+        """Populate interface source dropdown from DB history and live psutil interfaces."""
+        current_source = self._settings.usage_source_interface
+        known: set[str] = set()
+        for iface, _, _, _ in self._db.get_interface_breakdown():
+            if iface:
+                known.add(iface)
+        try:
+            import psutil
+
+            for iface in psutil.net_io_counters(pernic=True).keys():
+                known.add(iface)
+        except Exception:
+            pass
+
+        self._cmb_usage_source.blockSignals(True)
+        self._cmb_usage_source.clear()
+        self._cmb_usage_source.addItem("All Interfaces", "all")
+        for iface in sorted(known):
+            self._cmb_usage_source.addItem(iface, iface)
+
+        idx = self._cmb_usage_source.findData(current_source)
+        if idx >= 0:
+            self._cmb_usage_source.setCurrentIndex(idx)
+        else:
+            self._cmb_usage_source.setCurrentIndex(0)
+        self._cmb_usage_source.blockSignals(False)
+
+    def _on_usage_source_changed(self) -> None:
+        """Persist selected source interface and refresh Usage Counter view."""
+        source = str(self._cmb_usage_source.currentData() or "all")
+        self._settings.usage_source_interface = source
+        self._on_save_settings(self._settings)
+        self._refresh_usage_counter_values()
+
+    def _on_cap_changed(self) -> None:
+        """Persist Daily/Monthly cap changes and update progress bar."""
+        self._settings.usage_cap_period = (
+            "daily" if self._btn_cap_daily.isChecked() else "monthly"
+        )
+        self._settings.usage_cap_value = float(self._spin_cap_value.value())
+        self._settings.usage_cap_unit = str(self._cmb_cap_unit.currentText() or "GB")
+        self._on_save_settings(self._settings)
+        self._refresh_usage_counter_values()
+
+    def _on_reset_session_clicked(self) -> None:
+        """Reset in-memory session usage counters."""
+        if self._accumulator is not None:
+            self._accumulator.reset_session()
+        self._refresh_usage_counter_values()
+
+    def _refresh_usage_counter(self) -> None:
+        """Refresh source list, controls, counters, cap bar, and 7-day chart."""
+        self._populate_usage_sources()
+        self._sync_usage_counter_controls()
+        self._refresh_usage_counter_values()
+
+    def _refresh_usage_counter_values(self) -> None:
+        """Update Usage Counter cards, Data Cap bar, and 7-day chart."""
+        source = str(self._cmb_usage_source.currentData() or "all")
+        today = datetime.date.today()
+        today_str = today.isoformat()
+
+        summary = self._db.get_summary(today_str, interface_name=source)
+        pend_recv, pend_sent = (
+            self._accumulator.get_pending_totals(source)
+            if self._accumulator is not None
+            else (0, 0)
+        )
+        sess_recv, sess_sent = (
+            self._accumulator.get_session_totals(source)
+            if self._accumulator is not None
+            else (0, 0)
+        )
+
+        today_recv = summary.today_recv + pend_recv
+        today_sent = summary.today_sent + pend_sent
+        week_recv = summary.week_recv + pend_recv
+        week_sent = summary.week_sent + pend_sent
+        month_recv = summary.month_recv + pend_recv
+        month_sent = summary.month_sent + pend_sent
+
+        fmt = self._formatter.format_bytes_total
+        for lbl_tot, lbl_d, lbl_u, recv, sent in (
+            (self._uc_sess_tot, self._uc_sess_down, self._uc_sess_up, sess_recv, sess_sent),
+            (self._uc_today_tot, self._uc_today_down, self._uc_today_up, today_recv, today_sent),
+            (self._uc_week_tot, self._uc_week_down, self._uc_week_up, week_recv, week_sent),
+            (self._uc_month_tot, self._uc_month_down, self._uc_month_up, month_recv, month_sent),
+        ):
+            lbl_tot.setText(fmt(recv + sent))
+            lbl_d.setText(f"↓ {fmt(recv)}")
+            lbl_u.setText(f"↑ {fmt(sent)}")
+
+        # Update Data Cap progress bar
+        unit_mult = {"MB": 1024**2, "GB": 1024**3, "TB": 1024**4}.get(
+            self._settings.usage_cap_unit, 1024**3
+        )
+        cap_bytes = max(1, int(self._settings.usage_cap_value * unit_mult))
+        used_bytes = (
+            (today_recv + today_sent)
+            if self._settings.usage_cap_period == "daily"
+            else (month_recv + month_sent)
+        )
+        pct = min(100.0, (used_bytes / cap_bytes) * 100.0)
+        self._cap_progress.setValue(int(pct * 10))
+        period_lbl = "Today" if self._settings.usage_cap_period == "daily" else "Month"
+        self._cap_progress.setFormat(
+            f"{period_lbl}: {fmt(used_bytes)} of {fmt(cap_bytes)} ({pct:.1f}%)"
+        )
+
+        if pct >= 100.0:
+            chunk_bg = "#EF4444"
+        elif pct >= 80.0:
+            chunk_bg = "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #F59E0B, stop:1 #EF4444)"
+        else:
+            chunk_bg = "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #007AFF, stop:1 #00E676)"
+
+        self._cap_progress.setStyleSheet(f"""
+            QProgressBar {{
+                background-color: #16181F;
+                border: 1px solid #334155;
+                border-radius: 7px;
                 text-align: center;
                 color: #FFFFFF;
                 font-weight: bold;
-            }
-            QProgressBar::chunk {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #007AFF, stop:1 #00E676);
-                border-radius: 5px;
-            }
+            }}
+            QProgressBar::chunk {{
+                background: {chunk_bg};
+                border-radius: 6px;
+            }}
         """)
-        layout.addWidget(p_bar)
-        layout.addStretch(1)
-        return widget
+
+        # Update Last 7 Days chart
+        daily_map = self._db.get_daily_totals(today_str, days=7, interface_name=source)
+        chart_days: list[tuple[str, int, int]] = []
+        for offset in range(6, -1, -1):
+            d = today - datetime.timedelta(days=offset)
+            d_str = d.isoformat()
+            recv, sent = daily_map.get(d_str, (0, 0))
+            if offset == 0:
+                recv += pend_recv
+                sent += pend_sent
+            chart_days.append((d.strftime("%a"), recv, sent))
+        self._usage_bar_chart.set_data(chart_days)
 
     # =========================================================================
     # TAB 7: WIFI ANALYZER

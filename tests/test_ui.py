@@ -383,3 +383,21 @@ def test_widget_resists_accidental_close_and_raises_topmost() -> None:
     widget.prepare_for_shutdown()
     widget.close()
     assert not widget.isVisible()
+
+
+def test_widget_never_shows_taskbar_app_button() -> None:
+    """Verify widget enforces Tool window flag even when legacy keep_in_taskbar=True."""
+    from PyQt6.QtCore import Qt
+
+    _ = get_qapp()
+    legacy_settings = AppSettings(keep_in_taskbar=True)
+    widget = DesktopSpeedWidget(
+        settings=legacy_settings,
+        formatter=SpeedFormatter(),
+        on_open_settings=lambda: None,
+        on_open_usage=lambda: None,
+        on_exit_app=lambda: None,
+        on_save_settings=lambda _s: None,
+    )
+    assert bool(widget.windowFlags() & Qt.WindowType.Tool)
+    assert legacy_settings.keep_in_taskbar is False

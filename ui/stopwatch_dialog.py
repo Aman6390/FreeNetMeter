@@ -117,12 +117,12 @@ class StopwatchDialog(QDialog):
         grid.addWidget(self._lbl_val_total_up, 0, 3)
 
         # 3. Avg / Peak Download
-        self._lbl_val_down_rates = QLabel("Avg: 0.0 B/s | Peak: 0.0 B/s")
+        self._lbl_val_down_rates = QLabel("Avg: 0.0 KB/s | Peak: 0.0 KB/s")
         grid.addWidget(QLabel("Download Rates:"), 1, 0)
         grid.addWidget(self._lbl_val_down_rates, 1, 1, 1, 3)
 
         # 4. Avg / Peak Upload
-        self._lbl_val_up_rates = QLabel("Avg: 0.0 B/s | Peak: 0.0 B/s")
+        self._lbl_val_up_rates = QLabel("Avg: 0.0 KB/s | Peak: 0.0 KB/s")
         grid.addWidget(QLabel("Upload Rates:"), 2, 0)
         grid.addWidget(self._lbl_val_up_rates, 2, 1, 1, 3)
 
@@ -235,8 +235,8 @@ class StopwatchDialog(QDialog):
         self._lbl_timer.setText("00:00:00")
         self._lbl_val_total_down.setText("0.0 B")
         self._lbl_val_total_up.setText("0.0 B")
-        self._lbl_val_down_rates.setText("Avg: 0.0 B/s | Peak: 0.0 B/s")
-        self._lbl_val_up_rates.setText("Avg: 0.0 B/s | Peak: 0.0 B/s")
+        self._lbl_val_down_rates.setText("Avg: 0.0 KB/s | Peak: 0.0 KB/s")
+        self._lbl_val_up_rates.setText("Avg: 0.0 KB/s | Peak: 0.0 KB/s")
         self._btn_toggle.setText("Start Stopwatch")
 
     def _get_elapsed_seconds(self) -> float:

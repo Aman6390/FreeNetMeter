@@ -127,9 +127,10 @@ class SpeedFormatter:
                     full_str=f"{val_text} {unit_label}",
                 )
 
-        # Automatic scaling
-        idx = 0
-        while val >= base and idx < len(units) - 1:
+        # Automatic scaling: dynamically vary between kilo (idx 1) and mega (idx 2), never below kilo
+        idx = 1
+        val /= base
+        while val >= base and idx < 2:
             val /= base
             idx += 1
 

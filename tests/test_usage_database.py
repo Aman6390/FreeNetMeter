@@ -104,23 +104,26 @@ def test_interface_breakdown(tmp_path: Path) -> None:
 
 def test_retention_cleanup(tmp_path: Path) -> None:
     """Verify retention deletes records older than N days."""
+    import datetime
+
+    today_str = datetime.date.today().isoformat()
     db_file = tmp_path / "usage.db"
     db = UsageDatabase(db_path=db_file)
 
     db.record_usage_batch(
         [
             PendingUsageRecord("2020-01-01", "Ethernet", bytes_sent=100, bytes_recv=100),
-            PendingUsageRecord("2026-11-09", "Ethernet", bytes_sent=100, bytes_recv=100),
+            PendingUsageRecord(today_str, "Ethernet", bytes_sent=100, bytes_recv=100),
         ]
     )
 
-    # 30 day retention should delete 2020 record but keep 2026 record
+    # 30 day retention should delete 2020 record but keep today's record
     deleted = db.cleanup_old_records(retention_days=30)
     assert deleted == 1
 
     remaining = db.get_history()
     assert len(remaining) == 1
-    assert remaining[0].date_str == "2026-11-09"
+    assert remaining[0].date_str == today_str
 
 
 def test_csv_export_and_formula_injection_defense(tmp_path: Path) -> None:

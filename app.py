@@ -181,11 +181,10 @@ class FreeNetMeterApp(QObject):
     def start(self) -> None:
         """Start worker thread and display widget."""
         self._worker.start()
-        # Always display and elevate the floating speed widget on application launch
+        # Always display and elevate the floating speed widget on application launch without stealing focus
         self._widget._restore_and_clamp_position()
         self._widget.show()
         self._widget.raise_()
-        self._widget.activateWindow()
         self._widget.ensure_visible_above_taskbar(force=True)
         self._settings.widget_visible = True
 
@@ -240,6 +239,7 @@ class FreeNetMeterApp(QObject):
                 formatter=self._formatter,
                 on_save_settings=self.save_settings,
                 on_refresh_connection=self.refresh_connection,
+                usage_accumulator=self._usage_accumulator,
                 parent=None,
             )
         self._dashboard_window._sidebar.select_index(initial_tab)

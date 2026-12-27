@@ -99,6 +99,12 @@ class AppSettings:
     sample_interval_seconds: float = SAMPLE_INTERVAL_SECONDS  # 0.5 to 10.0 s
     flush_interval_seconds: float = USAGE_FLUSH_INTERVAL_SECONDS
 
+    # Usage Counter & Quota
+    usage_cap_period: str = "monthly"  # 'daily' or 'monthly'
+    usage_cap_value: float = 500.0
+    usage_cap_unit: str = "GB"  # 'MB', 'GB', or 'TB'
+    usage_source_interface: str = "all"  # 'all' or specific interface name
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AppSettings:
         """Construct and sanitize an AppSettings instance from a dictionary.
@@ -118,7 +124,8 @@ class AppSettings:
         locked = bool(data.get("locked_position", DEFAULT_LOCKED_POSITION))
         visible = bool(data.get("widget_visible", True))
         always_on_top = bool(data.get("always_on_top", True))
-        keep_in_taskbar = bool(data.get("keep_in_taskbar", False))
+        # Floating speed overlay must remain a Tool window (no extra taskbar app icon)
+        keep_in_taskbar = False
         allow_taskbar_placement = bool(
             data.get("allow_taskbar_placement", DEFAULT_ALLOW_TASKBAR_PLACEMENT)
         )
@@ -217,6 +224,21 @@ class AppSettings:
         except (ValueError, TypeError):
             sample_interval = SAMPLE_INTERVAL_SECONDS
 
+        # Usage Counter & Quota
+        raw_cap_period = str(data.get("usage_cap_period", "monthly")).lower()
+        usage_cap_period = raw_cap_period if raw_cap_period in ("daily", "monthly") else "monthly"
+
+        raw_cap_val = data.get("usage_cap_value", 500.0)
+        try:
+            usage_cap_value = max(0.1, min(100000.0, float(raw_cap_val)))
+        except (ValueError, TypeError):
+            usage_cap_value = 500.0
+
+        raw_cap_unit = str(data.get("usage_cap_unit", "GB")).upper()
+        usage_cap_unit = raw_cap_unit if raw_cap_unit in ("MB", "GB", "TB") else "GB"
+
+        usage_source_interface = str(data.get("usage_source_interface", "all")).strip() or "all"
+
         return cls(
             schema_version=schema_ver,
             widget_x=widget_x,
@@ -245,6 +267,10 @@ class AppSettings:
             rolling_window_size=rolling_window_size,
             sample_interval_seconds=sample_interval,
             flush_interval_seconds=flush_interval,
+            usage_cap_period=usage_cap_period,
+            usage_cap_value=usage_cap_value,
+            usage_cap_unit=usage_cap_unit,
+            usage_source_interface=usage_source_interface,
         )
 
 

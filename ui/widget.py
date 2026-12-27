@@ -161,14 +161,15 @@ class DesktopSpeedWidget(QWidget):
     def _update_window_flags(self) -> None:
         """Update window flags dynamically based on user preferences.
 
+        Always includes `Qt.WindowType.Tool` so the floating speed widget never
+        creates a separate taskbar app button (the system tray icon handles taskbar presence).
         Only updates flags when they actually differ from the current flags to avoid
         unnecessary native Win32 window handle (HWND) destruction, flicker, or hiding.
         """
-        flags = Qt.WindowType.FramelessWindowHint
+        self._settings.keep_in_taskbar = False
+        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
         if self._settings.always_on_top:
             flags |= Qt.WindowType.WindowStaysOnTopHint
-        if not self._settings.keep_in_taskbar:
-            flags |= Qt.WindowType.Tool
 
         if self.windowFlags() != flags:
             was_visible = self.isVisible() or self._settings.widget_visible
@@ -193,7 +194,7 @@ class DesktopSpeedWidget(QWidget):
         self._row_up.setContentsMargins(0, 0, 0, 0)
         self._row_up.setSpacing(3)
         self._lbl_up_arrow = QLabel()
-        self._lbl_up_val = QLabel("0.0 B/s")
+        self._lbl_up_val = QLabel("0.0 KB/s")
         self._lbl_up_val.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._row_up.addWidget(self._lbl_up_arrow)
         self._row_up.addWidget(self._lbl_up_val, 1)
@@ -203,7 +204,7 @@ class DesktopSpeedWidget(QWidget):
         self._row_down.setContentsMargins(0, 0, 0, 0)
         self._row_down.setSpacing(3)
         self._lbl_down_arrow = QLabel()
-        self._lbl_down_val = QLabel("0.0 B/s")
+        self._lbl_down_val = QLabel("0.0 KB/s")
         self._lbl_down_val.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._row_down.addWidget(self._lbl_down_arrow)
         self._row_down.addWidget(self._lbl_down_val, 1)
@@ -718,12 +719,6 @@ class DesktopSpeedWidget(QWidget):
         if checked and self._is_overlapping_taskbar():
             self.ensure_visible_above_taskbar(force=True)
 
-    def _toggle_keep_in_taskbar(self, checked: bool) -> None:
-        """Toggle presence in Windows taskbar."""
-        self._settings.keep_in_taskbar = checked
-        self._update_window_flags()
-        self._on_save_settings(self._settings)
-
     def _toggle_auto_nic(self, checked: bool) -> None:
         """Toggle automatic NIC selection."""
         self._settings.auto_select_nic = checked
@@ -850,14 +845,7 @@ class DesktopSpeedWidget(QWidget):
         act_over_taskbar.toggled.connect(self._toggle_allow_taskbar)
         menu.addAction(act_over_taskbar)
 
-        # 11. Keep in Taskbar
-        act_taskbar = QAction("Keep App Button in Taskbar", menu)
-        act_taskbar.setCheckable(True)
-        act_taskbar.setChecked(self._settings.keep_in_taskbar)
-        act_taskbar.toggled.connect(self._toggle_keep_in_taskbar)
-        menu.addAction(act_taskbar)
-
-        # 12. Change UI Position Submenu
+        # 11. Change UI Position Submenu
         menu_pos = menu.addMenu("Change UI Position")
         if menu_pos:
             act_tr = menu_pos.addAction("Top-Right (Default)")

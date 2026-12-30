@@ -512,6 +512,23 @@ class DesktopSpeedWidget(QWidget):
 
             clamped_tb = self._clamp_pos_to_screens(QPoint(x, y), prefer_cursor=False)
             x, y = clamped_tb.x(), clamped_tb.y()
+        elif corner == "user-defined":
+            # Unlock and allow free dragging anywhere on screen including inside the Taskbar
+            self._settings.allow_taskbar_placement = True
+            self._settings.locked_position = False
+            self._settings.always_on_top = True
+            self._update_window_flags()
+
+            current = self._clamp_pos_to_screens(self.pos(), prefer_cursor=False)
+            self.move(current)
+            self._desired_pos = current
+            self._settings.widget_x = current.x()
+            self._settings.widget_y = current.y()
+            self._on_save_settings(self._settings)
+            if self._is_overlapping_taskbar():
+                self.ensure_visible_above_taskbar(force=True)
+                QTimer.singleShot(60, lambda: self.ensure_visible_above_taskbar(force=True))
+            return
         else:
             return
 
@@ -640,6 +657,7 @@ class DesktopSpeedWidget(QWidget):
             self._has_moved = False
             self._drag_start_pos = event.globalPosition().toPoint()
             self._drag_offset = event.globalPosition().toPoint() - self.pos()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
         elif event is not None:
             super().mousePressEvent(event)
@@ -670,6 +688,7 @@ class DesktopSpeedWidget(QWidget):
         """Handle mouse release to persist new widget coordinates if dragged."""
         if event is not None and event.button() == Qt.MouseButton.LeftButton and self._is_dragging:
             self._is_dragging = False
+            self.unsetCursor()
             if self._has_moved:
                 self._has_moved = False
                 clamped = self._clamp_pos_to_screens(self.pos(), prefer_cursor=True)
@@ -845,8 +864,8 @@ class DesktopSpeedWidget(QWidget):
         act_over_taskbar.toggled.connect(self._toggle_allow_taskbar)
         menu.addAction(act_over_taskbar)
 
-        # 11. Change UI Position Submenu
-        menu_pos = menu.addMenu("Change UI Position")
+        # 11. Widget Location Submenu
+        menu_pos = menu.addMenu("Widget Location")
         if menu_pos:
             act_tr = menu_pos.addAction("Top-Right (Default)")
             if act_tr:
@@ -870,6 +889,13 @@ class DesktopSpeedWidget(QWidget):
             act_tb_l = menu_pos.addAction("Inside Taskbar (Left)")
             if act_tb_l:
                 act_tb_l.triggered.connect(lambda: self.snap_to_position("taskbar-left"))
+            menu_pos.addSeparator()
+            act_user_def = menu_pos.addAction("User Defined")
+            if act_user_def:
+                act_user_def.setToolTip(
+                    "Click and hold to drag the widget anywhere on screen, including the taskbar"
+                )
+                act_user_def.triggered.connect(lambda: self.snap_to_position("user-defined"))
 
         menu.addSeparator()
 

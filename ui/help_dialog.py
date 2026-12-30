@@ -69,7 +69,7 @@ class HelpDialog(QDialog):
             "<ul>"
             "<li><b>Drag & Move:</b> Left-click anywhere on the widget and drag it to your preferred position.</li>"
             "<li><b>Lock Position:</b> Right-click the widget and select <i>Lock Position</i> to prevent dragging.</li>"
-            "<li><b>Snap Corners:</b> Right-click &rarr; <i>Change UI Position</i> to instantly snap to Top-Right, Top-Left, Bottom-Right, or Center.</li>"
+            "<li><b>Widget Location:</b> Right-click &rarr; <i>Widget Location</i> to snap to Top-Right, Top-Left, Bottom-Right, Center, Taskbar, or choose <i>User Defined</i> to drag anywhere (including the taskbar).</li>"
             "<li><b>Screen Clamping:</b> The widget automatically stays inside your visible monitor workspace, even when unplugging external displays.</li>"
             "</ul>"
         )

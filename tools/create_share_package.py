@@ -82,7 +82,7 @@ KEY FEATURES & SHORTCUTS
   * Data Usages Stat: View daily & monthly download/upload history & charts
   * Stopwatch: Measure live bandwidth transferred during downloads/games
   * Adapters (NIC) Setting: Choose Wi-Fi, Ethernet, or auto-detect
-  * Change UI Position: Snap to Top-Right, Top-Left, Bottom-Right, etc.
+  * Widget Location: Snap to Top-Right, Top-Left, Bottom-Right, Taskbar, or User Defined
   * Always on Top & Lock Position: Keep widget visible over all windows
   * Themes & Appearance: Dark mode, Light mode, custom colors & opacity
 

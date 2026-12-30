@@ -401,3 +401,33 @@ def test_widget_never_shows_taskbar_app_button() -> None:
     )
     assert bool(widget.windowFlags() & Qt.WindowType.Tool)
     assert legacy_settings.keep_in_taskbar is False
+
+
+def test_widget_user_defined_location_unlocks_and_persists() -> None:
+    """Verify User Defined mode unlocks dragging, enables taskbar placement, and saves position."""
+    _ = get_qapp()
+    saved: list[AppSettings] = []
+    settings = AppSettings(
+        widget_x=200,
+        widget_y=200,
+        locked_position=True,
+        allow_taskbar_placement=False,
+        always_on_top=False,
+    )
+    widget = DesktopSpeedWidget(
+        settings=settings,
+        formatter=SpeedFormatter(),
+        on_open_settings=lambda: None,
+        on_open_usage=lambda: None,
+        on_exit_app=lambda: None,
+        on_save_settings=lambda s: saved.append(s),
+    )
+
+    widget.snap_to_position("user-defined")
+    assert settings.locked_position is False
+    assert settings.allow_taskbar_placement is True
+    assert settings.always_on_top is True
+    assert settings.widget_x == widget.x()
+    assert settings.widget_y == widget.y()
+    assert len(saved) == 1
+    assert widget.get_persistent_position() == widget.pos()
